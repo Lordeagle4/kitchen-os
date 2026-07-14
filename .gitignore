@@ -1,0 +1,15 @@
+.DS_Store
+.idea/
+.vscode/
+
+*.log
+*.tmp
+*.swp
+
+coverage/
+dist/
+build/
+
+.env
+.env.*
+!.env.example

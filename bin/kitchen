@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+KITCHEN_EXECUTABLE="$(
+    readlink -f -- "${BASH_SOURCE[0]}"
+)"
+readonly KITCHEN_EXECUTABLE
+
+KITCHEN_BIN_DIR="$(
+    dirname -- "$KITCHEN_EXECUTABLE"
+)"
+readonly KITCHEN_BIN_DIR
+
+KITCHEN_INSTALL_ROOT="$(
+    cd -- "$KITCHEN_BIN_DIR/.." >/dev/null 2>&1
+    pwd
+)"
+readonly KITCHEN_INSTALL_ROOT
+
+KITCHEN_LIB="$KITCHEN_INSTALL_ROOT/lib"
+readonly KITCHEN_LIB
+
+# Kitchen resolves module paths dynamically at runtime.
+source "$KITCHEN_LIB/modules/common.sh"
+source "$KITCHEN_LIB/modules/workspace.sh"
+source "$KITCHEN_LIB/modules/project.sh"
+source "$KITCHEN_LIB/modules/runtime.sh"
+source "$KITCHEN_LIB/modules/database.sh"
+source "$KITCHEN_LIB/modules/environment.sh"
+source "$KITCHEN_LIB/modules/permissions.sh"
+source "$KITCHEN_LIB/modules/git.sh"
+source "$KITCHEN_LIB/modules/doctor.sh"
+source "$KITCHEN_LIB/provisioners/laravel.sh"
+
+kitchen::usage() {
+    cat <<'TEXT'
+Kitchen remote development platform
+
+Usage:
+  kitchen clone <repository> [name]
+  kitchen provision <name>
+  kitchen register <name> <runtime>
+  kitchen list
+  kitchen status <name>
+  kitchen manifest <name>
+  kitchen path <name>
+
+  kitchen start <name>
+  kitchen stop <name>
+  kitchen restart <name>
+  kitchen ps <name>
+  kitchen logs <name> [service]
+  kitchen preview <name>
+  kitchen doctor [name]
+
+  kitchen help
+TEXT
+}
+
+kitchen::register_existing() {
+    local name="$1"
+    local runtime_type="$2"
+    local workspace
+    local runtime
+    local env_file
+    local database_name
+    local database_user
+
+    kitchen::workspace::require "$name"
+
+    workspace="$(kitchen::workspace::path "$name")"
+    runtime="$KITCHEN_RUNTIMES_ROOT/$name"
+    env_file="$workspace/.env"
+
+    [[ -d "$runtime" ]] ||
+        kitchen::fail "Runtime directory does not exist: $runtime"
+
+    [[ -f "$env_file" ]] ||
+        kitchen::fail "Workspace environment file does not exist."
+
+    database_name="$(sed -n 's/^DB_DATABASE=//p' "$env_file" | head -n 1)"
+    database_user="$(sed -n 's/^DB_USERNAME=//p' "$env_file" | head -n 1)"
+
+    [[ -n "$database_name" ]] ||
+        kitchen::fail "DB_DATABASE is missing from $env_file"
+
+    [[ -n "$database_user" ]] ||
+        kitchen::fail "DB_USERNAME is missing from $env_file"
+
+    kitchen::project::create \
+        "$name" \
+        "$runtime_type" \
+        "$database_name" \
+        "$database_user"
+
+    printf 'Existing project registered successfully.\n'
+}
+
+kitchen::list() {
+    local workspace
+
+    printf '%-20s %-10s %-10s %-12s %s\n' \
+        "PROJECT" "RUNTIME" "BRANCH" "MANIFEST" "WORKSPACE"
+
+    printf '%-20s %-10s %-10s %-12s %s\n' \
+        "-------" "-------" "------" "--------" "---------"
+
+    shopt -s nullglob
+
+    for workspace in "$KITCHEN_WORKSPACES_ROOT"/*; do
+        local name
+        local runtime
+        local branch
+        local manifest_status="missing"
+
+        [[ -d "$workspace" ]] || continue
+
+        name="$(basename "$workspace")"
+        runtime="$(kitchen::workspace::detect_runtime "$name")"
+
+        if git -C "$workspace" rev-parse \
+            --is-inside-work-tree >/dev/null 2>&1; then
+            branch="$(kitchen::git::branch "$name")"
+        else
+            branch="-"
+        fi
+
+        if kitchen::project::exists "$name"; then
+            manifest_status="available"
+        fi
+
+        printf '%-20s %-10s %-10s %-12s %s\n' \
+            "$name" \
+            "$runtime" \
+            "$branch" \
+            "$manifest_status" \
+            "$workspace"
+    done
+}
+
+kitchen::status() {
+    local name="$1"
+    local runtime
+    local origin
+
+    kitchen::workspace::require "$name"
+
+    runtime="$(kitchen::workspace::detect_runtime "$name")"
+    origin="$(kitchen::git::origin "$name")"
+
+    printf 'Project:   %s\n' "$name"
+    printf 'Workspace: %s\n' "$(kitchen::workspace::path "$name")"
+    printf 'Runtime:   %s\n' "$runtime"
+    printf 'Branch:    %s\n' "$(kitchen::git::branch "$name")"
+    printf 'Origin:    %s\n' "${origin:-not configured}"
+
+    if kitchen::project::exists "$name"; then
+        printf 'Manifest:  %s\n' "$(kitchen::project::manifest_path "$name")"
+        printf 'Preview:   %s\n' "$(kitchen::project::preview_url "$name")"
+    else
+        printf 'Manifest:  not configured\n'
+    fi
+
+    printf '\n'
+    kitchen::git::status "$name"
+}
+
+kitchen::provision() {
+    local name="$1"
+    local runtime
+
+    kitchen::workspace::require "$name"
+
+    runtime="$(kitchen::workspace::detect_runtime "$name")"
+
+    case "$runtime" in
+        laravel)
+            kitchen::laravel::provision "$name"
+            ;;
+
+        *)
+            kitchen::fail "No provisioner exists for runtime: $runtime"
+            ;;
+    esac
+}
+
+kitchen::main() {
+    mkdir -p \
+        "$KITCHEN_WORKSPACES_ROOT" \
+        "$KITCHEN_RUNTIMES_ROOT" \
+        "$KITCHEN_PROJECTS_ROOT"
+
+    kitchen::require_command git
+    kitchen::require_command docker
+    kitchen::require_command jq
+
+    case "${1:-help}" in
+        clone)
+            shift
+            kitchen::workspace::clone "${1:-}" "${2:-}"
+            ;;
+
+        provision)
+            shift
+            kitchen::provision "${1:-}"
+            ;;
+
+        register)
+            shift
+            kitchen::register_existing "${1:-}" "${2:-}"
+            ;;
+
+        list|ls)
+            kitchen::list
+            ;;
+
+        status)
+            shift
+            kitchen::status "${1:-}"
+            ;;
+
+        manifest)
+            shift
+            kitchen::project::show "${1:-}"
+            ;;
+
+        path)
+            shift
+            kitchen::workspace::path "${1:-}"
+            ;;
+
+        start)
+            shift
+            kitchen::runtime::start "${1:-}"
+            ;;
+
+        stop)
+            shift
+            kitchen::runtime::stop "${1:-}"
+            ;;
+
+        restart)
+            shift
+            kitchen::runtime::restart "${1:-}"
+            ;;
+
+        ps)
+            shift
+            kitchen::runtime::ps "${1:-}"
+            ;;
+
+        logs)
+            shift
+            kitchen::runtime::logs "${1:-}" "${2:-}"
+            ;;
+
+        preview)
+            shift
+            kitchen::project::preview_url "${1:-}"
+            ;;
+
+        doctor)
+            shift
+            kitchen::doctor::run "${1:-}"
+            ;;
+
+        help|-h|--help)
+            kitchen::usage
+            ;;
+
+        *)
+            kitchen::usage
+            kitchen::fail "Unknown command: ${1:-}"
+            ;;
+    esac
+}
+
+kitchen::main "$@"

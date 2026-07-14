@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+ROOT="$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1
+    pwd
+)"
+
+printf 'Checking Bash syntax...\n'
+
+bash -n "$ROOT/bin/kitchen"
+
+while IFS= read -r -d '' file; do
+    bash -n "$file"
+done < <(
+    find \
+        "$ROOT/lib" \
+        "$ROOT/scripts" \
+        "$ROOT/tests" \
+        -type f \
+        -name '*.sh' \
+        -print0
+)
+
+if command -v shellcheck >/dev/null 2>&1; then
+    printf 'Running ShellCheck...\n'
+
+    mapfile -d '' shell_files < <(
+        find \
+            "$ROOT/bin" \
+            "$ROOT/lib" \
+            "$ROOT/scripts" \
+            "$ROOT/tests" \
+            -type f \
+            \( -name '*.sh' -o -name 'kitchen' \) \
+            -print0
+    )
+
+    shellcheck \
+        --exclude=SC1091 \
+        "${shell_files[@]}"
+else
+    printf 'ShellCheck is not installed; skipping static analysis.\n'
+fi
+
+printf 'Testing CLI bootstrap...\n'
+
+"$ROOT/bin/kitchen" help >/dev/null
+
+printf 'All tests passed.\n'

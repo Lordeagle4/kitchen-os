@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+ROOT="$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1
+    pwd
+)"
+
+INSTALL_ROOT="${KITCHEN_INSTALL_ROOT:-/opt/kitchen}"
+RELEASE="${KITCHEN_RELEASE:-local-$(date --utc '+%Y%m%d%H%M%S')}"
+RELEASE_PATH="$INSTALL_ROOT/releases/$RELEASE"
+CURRENT_LINK="$INSTALL_ROOT/current"
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+[[ "$EUID" -ne 0 ]] ||
+    fail "Run the installer as the Kitchen deployment user, not root."
+
+"$ROOT/scripts/test"
+
+mkdir -p \
+    "$INSTALL_ROOT/releases" \
+    "$RELEASE_PATH"
+
+cp -a "$ROOT/bin" "$RELEASE_PATH/"
+cp -a "$ROOT/lib" "$RELEASE_PATH/"
+cp -a "$ROOT/templates" "$RELEASE_PATH/"
+cp -a "$ROOT/scripts" "$RELEASE_PATH/"
+
+chmod 755 "$RELEASE_PATH/bin/kitchen"
+
+ln -sfn "$RELEASE_PATH" "$INSTALL_ROOT/current.next"
+mv -Tf "$INSTALL_ROOT/current.next" "$CURRENT_LINK"
+
+printf 'Installed Kitchen release: %s\n' "$RELEASE"
+printf 'Current release: %s\n' "$(readlink -f "$CURRENT_LINK")"
